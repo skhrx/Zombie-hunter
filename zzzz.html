@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>PS1 Monster Hunter: Final Build</title>
+    <style>
+        :root { --ps1-blue: #004488; }
+        body, html { margin: 0; padding: 0; overflow: hidden; background: #000; font-family: 'Courier New', monospace; touch-action: none; user-select: none; }
+        .overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 1000; background: rgba(0,0,0,0.85); color: white; }
+        .hidden { display: none !important; }
+        #ui-layer { position: fixed; inset: 0; pointer-events: none; z-index: 500; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 24px; height: 24px; transform: translate(-50%, -50%); border: 2px solid #0f0; border-radius: 50%; }
+        #crosshair::after { content: ''; position: absolute; top: 50%; left: 50%; width: 4px; height: 4px; background: #0f0; transform: translate(-50%, -50%); }
+        #hud { position: absolute; top: 20px; left: 20px; color: #0f0; text-shadow: 2px 2px #000; font-size: 16px; width: 100%; }
+        #clock { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 20px; font-weight: bold; background: rgba(0,0,0,0.5); padding: 5px 15px; border-radius: 5px; border: 1px solid #0f0; }
+        .bar-container { width: 150px; height: 12px; background: #222; border: 1px solid #fff; margin-top: 5px; }
+        #hp-fill { width: 100%; height: 100%; background: #f00; }
+        #arm-fill { width: 0%; height: 100%; background: #0cf; }
+        #shop-btn { position: absolute; top: 20px; right: 20px; padding: 10px 20px; background: #444; color: white; border: 3px outset #888; pointer-events: auto; }
+        #joy-base { position: absolute; bottom: 50px; left: 50px; width: 80px; height: 80px; border: 2px solid #fff; border-radius: 50%; background: rgba(255,255,255,0.1); pointer-events: auto; }
+        #joy-knob { position: absolute; top: 20px; left: 20px; width: 40px; height: 40px; background: #fff; border-radius: 50%; }
+        #fire-btn { position: absolute; bottom: 50px; right: 50px; width: 100px; height: 100px; background: #800; border: 4px outset #555; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; pointer-events: auto; }
+        #wave-notif { position: fixed; top: 40%; left: 50%; transform: translate(-50%, -50%); color: #ff0; font-size: 40px; font-weight: bold; text-shadow: 4px 4px #000; pointer-events: none; z-index: 600; text-align: center; }
+        .menu-box { background: #111; border: 4px double #800; padding: 25px; text-align: center; width: 280px; }
+        .menu-box button { width: 100%; margin: 8px 0; padding: 12px; background: var(--ps1-blue); color: white; border: 3px outset #666; font-family: inherit; }
+        
+        #dialogue-box {
+            position: absolute; bottom: 160px; left: 50%; transform: translateX(-50%);
+            width: 70%; background: rgba(0, 10, 30, 0.85); border: 2px solid #0ff;
+            color: #fff; padding: 15px; font-size: 14px; z-index: 700; pointer-events: none; 
+            border-radius: 5px; text-shadow: 1px 1px 0 #000;
+        }
+        #speaker-name { font-weight: bold; margin-right: 10px; white-space: pre-wrap; }
+        #dialogue-text { white-space: pre-wrap; }
+
+        #landscape-warning {
+            position: fixed; inset: 0; background: #000; color: cyan;
+            display: none; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 9999; text-align: center; font-family: 'Courier New', monospace;
+        }
+        @media screen and (orientation: portrait) {
+            #landscape-warning { display: flex !important; }
+        }
+    </style>
+    
+    <script>
+        var state = 'menu';
+        var hp = 100, armor = 0, coins = 0, wave = 1, weapon = 'pistol';
+        var settings = { sensitivity: 1.0, gfxScale: 1.0 };
+        var renderer = null, gunBarrel = null;
+        window.enemies = []; // Global scope
+
+        function changeState(s) {
+            state = s; 
+            document.querySelectorAll('.overlay').forEach(el => el.classList.add('hidden'));
+            
+            if(s === 'play') {
+                if (typeof startMusic === 'function') startMusic(); 
+                try {
+                    if(document.documentElement.requestFullscreen) {
+                        document.documentElement.requestFullscreen().then(() => {
+                            if(screen.orientation && screen.orientation.lock) {
+                                screen.orientation.lock('landscape').catch(()=>{});
+                            }
+                        }).catch(()=>{});
+                    }
+                } catch(e) {}
+
+                document.getElementById('ui-layer').classList.remove('hidden');
+                if(window.enemies && window.enemies.length === 0 && wave === 1 && typeof spawnWave === 'function') {
+                    spawnWave();
+                }
+            } else if(s === 'shop') {
+                document.getElementById('shop-menu').classList.remove('hidden');
+                document.getElementById('s-coins').innerText = coins;
+                if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});
+            } else if(s === 'options') {
+                document.getElementById('options-menu').classList.remove('hidden');
+            } else if(s === 'menu') {
+                document.getElementById('main-menu').classList.remove('hidden');
+            }
+        }
+
+        function updateSettings(type, val) {
+            if(type === 'sens') {
+                settings.sensitivity = parseFloat(val);
+                document.getElementById('sens-val').innerText = val;
+            }
+            if(type === 'gfx') {
+                settings.gfxScale = parseFloat(val);
+                if(renderer) {
+                    renderer.setPixelRatio(window.devicePixelRatio * settings.gfxScale);
+                    renderer.setSize(window.innerWidth, window.innerHeight);
+                }
+            }
+        }
+
+        function buy(item, price) {
+            if(coins >= price) { 
+                coins -= price; 
+                if(item === 'armor') armor = 100; else weapon = item; 
+                if(item === 'plasma' && gunBarrel) gunBarrel.material.color.set(0x00ffff);
+                updateUI(); 
+            } else alert("Not enough coins!");
+        }
+
+        function updateUI() {
+            document.getElementById('c-val').innerText = coins;
+            document.getElementById('hp-fill').style.width = hp + '%';
+            document.getElementById('arm-fill').style.width = armor + '%';
+        }
+    </script>
+</head>
+<body>
+
+<div id="landscape-warning">
+    <h1>PLEASE ROTATE DEVICE</h1>
+    <p>This game is best played in landscape mode.</p>
+</div>
+
+<div id="main-menu" class="overlay">
+    <h1 style="color:cyan">MONSTER HUNTER</h1>
+    <button onclick="changeState('play')" style="padding:15px 40px; background:var(--ps1-blue); color:white; border:4px outset #888; margin-bottom:15px;">START HUNT</button>
+    <button onclick="changeState('options')" style="padding:15px 40px; background:#446; color:white; border:4px outset #888; margin-bottom:15px;">OPTIONS</button>
+</div>
+
+<div id="options-menu" class="overlay hidden">
+    <div class="menu-box">
+        <h2 style="color:cyan">O P T I O N S</h2>
+        <div style="margin: 15px 0; text-align: left; font-size: 14px;">
+            SENSITIVITY: <span id="sens-val">1.0</span>
+            <input type="range" min="0.1" max="3.0" step="0.1" value="1.0" oninput="updateSettings('sens', this.value)" style="width: 100%;">
+        </div>
+        <div style="margin: 15px 0; text-align: left; font-size: 14px;">
+            GRAPHICS: 
+            <select onchange="updateSettings('gfx', this.value)" style="width:100%; padding:5px; background:#222; color:white;">
+                <option value="1.0">Modern (High)</option>
+                <option value="0.5">Retro (Med)</option>
+                <option value="0.25">PS1 (Low)</option>
+            </select>
+        </div>
+        <button onclick="changeState('menu')" style="background:#333">BACK TO MENU</button>
+    </div>
+</div>
+
+<div id="shop-menu" class="overlay hidden">
+    <div class="menu-box">
+        <h2 style="color:red">S H O P</h2>
+        <p>COINS: <span id="s-coins">0</span></p>
+        <button onclick="buy('smg', 200)">SMG (200c)</button>
+        <button onclick="buy('plasma', 500)">PLASMA (500c)</button>
+        <button onclick="buy('armor', 150)">REFILL ARMOR (150c)</button>
+        <button onclick="changeState('play')" style="background:#333">BACK TO GAME</button>
+    </div>
+</div>
+
+<div id="ui-layer" class="hidden">
+    <div id="clock">12:00</div>
+    <div id="wave-notif" class="hidden">WAVE CLEARED</div>
+    <div id="crosshair"></div>
+    <div id="hud">
+        WAVE: <span id="w-val">1</span> | COINS: <span id="c-val">0</span>
+        <div class="bar-container"><div id="hp-fill"></div></div>
+        <div class="bar-container"><div id="arm-fill"></div></div>
+    </div>
+    <button id="shop-btn" onclick="changeState('shop')">SHOP/PAUSE</button>
+    
+    <div id="dialogue-box" class="hidden">
+        <span id="speaker-name"></span><span id="dialogue-text"></span>
+    </div>
+
+    <div id="joy-base"><div id="joy-knob"></div></div>
+    <div id="fire-btn">FIRE</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+<script>
+    // --- CRASH-PROOF AUDIO SETUP ---
+    let audioCtx = null;
+    let musicStarted = false;
+    try {
+        const AudioContextDef = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextDef) audioCtx = new AudioContextDef();
+    } catch(e) {
+        console.warn("Audio Context blocked by mobile viewer. Game will proceed without sound.");
+    }
+
+    window.startMusic = function() {
+        if(musicStarted || !audioCtx) return;
+        try {
+            musicStarted = true;
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            
+            const osc1 = audioCtx.createOscillator();
+            const osc2 = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            
+            osc1.type = 'sine'; osc1.frequency.value = 55; 
+            osc2.type = 'triangle'; osc2.frequency.value = 55.5; 
+            gainNode.gain.value = 0.05; 
+            
+            osc1.connect(gainNode); osc2.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            osc1.start(); osc2.start();
+        } catch(e) {}
+    }
+
+    window.playTypewriterBeep = function() {
+        if(!audioCtx) return;
+        try {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(600, audioCtx.currentTime);
+            gain.gain.setValueAtTime(0.02, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.05);
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.05);
+        } catch(e) {}
+    }
+
+    // --- STORY & DIALOGUE SYSTEM ---
+    var dialogueQueue = [];
+    var isSpeaking = false;
+
+    const storyline = {
+        1: [
+            {speaker: "HQ", text: "Agent, you've dropped into the Dead Zone. Weapons free."},
+            {speaker: "HQ", text: "Clear out those low-level phantoms and collect their ecto-coins."}
+        ],
+        2: [ {speaker: "HQ", text: "Good shooting. Energy signatures are multiplying. Keep your guard up."} ],
+        4: [ {speaker: "HQ", text: "Warning! We are detecting a massive temporal shift. Prepare yourself."} ],
+        5: [
+            {speaker: "HQ", text: "CATEGORY 5 ANOMALY DETECTED! The Phantom King has breached the maze!"},
+            {speaker: "PHANTOM KING", text: "YOU DARE TREAD IN MY DOMAIN, MORTAL?!"}
+        ],
+        6: [ {speaker: "HQ", text: "Target eliminated... but the rift is wide open. Survive as long as you can, Agent."} ]
+    };
+
+    function playDialogue(waveNum) {
+        if(storyline[waveNum]) {
+            dialogueQueue = dialogueQueue.concat(storyline[waveNum]);
+            if(!isSpeaking) processDialogue();
+        }
+    }
+
+    function processDialogue() {
+        if(dialogueQueue.length === 0) {
+            document.getElementById('dialogue-box').classList.add('hidden');
+            isSpeaking = false; return;
+        }
+        isSpeaking = true;
+        let current = dialogueQueue.shift();
+        
+        let speakerEl = document.getElementById('speaker-name');
+        speakerEl.style.color = current.speaker === "HQ" ? "#0ff" : "#f00";
+        speakerEl.innerText = current.speaker + ": ";
+        
+        document.getElementById('dialogue-box').classList.remove('hidden');
+        let textEl = document.getElementById('dialogue-text');
+        textEl.textContent = ""; 
+        let charIndex = 0;
+        
+        let typeInterval = setInterval(() => {
+            charIndex++;
+            // FIXED SPACING BUG: using substring preserves spaces accurately
+            textEl.textContent = current.text.substring(0, charIndex);
+            
+            let char = current.text.charAt(charIndex - 1);
+            if(char !== ' ') window.playTypewriterBeep();
+            
+            if(charIndex >= current.text.length) {
+                clearInterval(typeInterval);
+                setTimeout(processDialogue, 3500); 
+            }
+        }, 40); 
+    }
+
+    // --- 3D ENVIRONMENT & GAME VARIABLES ---
+    var loot = [], move = {x:0, z:0}, yaw = 0, pitch = 0, lastX = 0, lastY = 0, moveId = null;
+    var bloodParticles = [], bullets = [];
+    var playerPos = new THREE.Vector3(0, 0, 0);
+    var forestProps = [], mazeProps = [], gameTime = 0, daySpeed = 1;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x050510);
+    scene.fog = new THREE.Fog(0x050510, 10, 60);
+
+    const camera = new THREE.PerspectiveCamera(65, window.innerWidth/window.innerHeight, 0.1, 100);
+    renderer = new THREE.WebGLRenderer({ antialias: false });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+    scene.add(new THREE.PointLight(0xff00ff, 0.5));
+
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(100,100), new THREE.MeshToonMaterial({color: 0x110022}));
+    floor.rotation.x = -Math.PI/2; scene.add(floor);
+
+    const gunGroup = new THREE.Group();
+    const gunBody = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.4, 0.7), new THREE.MeshStandardMaterial({color: 0x222222}));
+    gunBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.6, 8), new THREE.MeshStandardMaterial({color: 0x111111}));
+    gunBarrel.rotation.x = Math.PI/2; gunBarrel.position.z = -0.4;
+    const gunGrip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.4, 0.2), new THREE.MeshStandardMaterial({color: 0x1a1a1a}));
+    gunGrip.position.set(0, -0.3, 0.1);
+    gunGroup.add(gunBody, gunBarrel, gunGrip);
+    
+    const flashMat = new THREE.SpriteMaterial({map: new THREE.CanvasTexture(createFlashTex()), transparent: true, blending: THREE.AdditiveBlending});
+    const muzzleFlash = new THREE.Sprite(flashMat);
+    muzzleFlash.scale.set(0.8, 0.8, 1); muzzleFlash.position.z = -0.8; muzzleFlash.visible = false;
+    gunGroup.add(muzzleFlash);
+    scene.add(gunGroup);
+
+    function createFlashTex() {
+        const c = document.createElement('canvas'); c.width=64; c.height=64; const ctx = c.getContext('2d');
+        const grad = ctx.createRadialGradient(32,32,0,32,32,30);
+        grad.addColorStop(0, 'white'); grad.addColorStop(0.4, 'yellow'); grad.addColorStop(1, 'transparent');
+        ctx.fillStyle = grad; ctx.fillRect(0,0,64,64); return c;
+    }
+
+    function createForest() {
+        for(let i=0; i<25; i++){
+            const h = 12, x = (Math.random()-0.5)*80, z = (Math.random()-0.5)*80;
+            const trunk = new THREE.Mesh(new THREE.BoxGeometry(1,h,1), new THREE.MeshToonMaterial({color: 0x1a0a05}));
+            trunk.position.set(x, h/2, z);
+            const leaves = new THREE.Mesh(new THREE.ConeGeometry(5,12,4), new THREE.MeshToonMaterial({color: 0xff007f}));
+            leaves.position.set(x, h+4, z);
+            scene.add(trunk, leaves); forestProps.push(trunk, leaves);
+        }
+    }
+
+    function createMaze() {
+        const wallMat = new THREE.MeshToonMaterial({color: 0x333344});
+        for(let i=0; i<12; i++) {
+            const wall = new THREE.Mesh(new THREE.BoxGeometry(10, 8, 1), wallMat);
+            wall.position.set((Math.random()-0.5)*40, 4, (Math.random()-0.5)*40);
+            wall.rotation.y = Math.random() > 0.5 ? 0 : Math.PI/2;
+            scene.add(wall); mazeProps.push(wall);
+        }
+    }
+
+    function clearEnvironment() {
+        forestProps.forEach(p => scene.remove(p)); mazeProps.forEach(p => scene.remove(p));
+        forestProps = []; mazeProps = [];
+    }
+
+    function drawGhost(type) {
+        const c = document.createElement('canvas'); c.width=128; c.height=128;
+        const ctx = c.getContext('2d'); ctx.imageSmoothingEnabled = false;
+        let coreColor = 'rgba(200, 230, 255, 0.9)', edgeColor = 'rgba(100, 150, 255, 0)', eyeColor = '#ffffff';
+        
+        // ADDED: 5 Unique Enemy Types + 1 Boss
+        if(type === 'phantom') { coreColor = 'rgba(100, 200, 255, 0.9)'; edgeColor = 'rgba(0, 50, 255, 0)'; eyeColor = '#ffffff'; }
+        if(type === 'shadow') { coreColor = 'rgba(50, 0, 50, 0.9)'; edgeColor = 'rgba(20, 0, 20, 0)'; eyeColor = '#ff0000'; }
+        if(type === 'poltergeist') { coreColor = 'rgba(150, 255, 150, 0.9)'; edgeColor = 'rgba(0, 50, 0, 0)'; eyeColor = '#ffff00'; }
+        if(type === 'wraith') { coreColor = 'rgba(255, 100, 0, 0.9)'; edgeColor = 'rgba(100, 0, 0, 0)'; eyeColor = '#ffff00'; }
+        if(type === 'banshee') { coreColor = 'rgba(200, 0, 255, 0.9)'; edgeColor = 'rgba(50, 0, 50, 0)'; eyeColor = '#ffffff'; }
+        if(type === 'boss') { coreColor = 'rgba(255, 255, 255, 1)'; edgeColor = 'rgba(100, 100, 255, 0)'; eyeColor = '#ff0000'; }
+        
+        const grad = ctx.createRadialGradient(64,64,10,64,64,60);
+        grad.addColorStop(0, coreColor); grad.addColorStop(1, edgeColor); ctx.fillStyle = grad;
+        ctx.beginPath(); ctx.arc(64, 40, 30, 0, Math.PI, true); ctx.lineTo(34, 110); ctx.quadraticCurveTo(64, 90, 94, 110); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = eyeColor; ctx.fillRect(45, 35, 10, 10); ctx.fillRect(73, 35, 10, 10);
+        return new THREE.CanvasTexture(c);
+    }
+    
+    const ghostVarieties = { 
+        phantom: drawGhost('phantom'), 
+        shadow: drawGhost('shadow'), 
+        poltergeist: drawGhost('poltergeist'), 
+        wraith: drawGhost('wraith'),
+        banshee: drawGhost('banshee'),
+        boss: drawGhost('boss') 
+    };
+
+    window.spawnWave = function() {
+        document.getElementById('w-val').innerText = wave;
+        clearEnvironment();
+        playDialogue(wave);
+
+        if(wave % 5 === 0) {
+            createMaze();
+            const s = new THREE.Sprite(new THREE.SpriteMaterial({map: ghostVarieties.boss, transparent:true}));
+            s.scale.set(12,12,1); s.position.set(0, 6, -20); scene.add(s);
+            window.enemies.push({mesh:s, hp:30 + (wave*2), speed: 0.03, isBoss: true, offset: Math.random()*10});
+            doc
